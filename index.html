@@ -152,7 +152,7 @@ function clamp(d) { return Math.min(100, Math.max(1, d)); }
 function loadHome() {
   call('apiHome', [S.token]).then(function (r) {
     S.home = r; S.day = clamp(todayNo());
-    document.getElementById('who').replaceChildren(r.me.name + (r.me.pastor ? ' (목회자)' : '') + ' ', h('button', { class: 'tiny', style: 'color:#fff', onclick: logout }, '나가기'));
+    document.getElementById('who').replaceChildren(r.me.name + (r.me.admin ? ' (목회자)' : '') + ' ', h('button', { class: 'tiny', style: 'color:#fff', onclick: logout }, '나가기'));
     go('cal');
     checkNews();
   });
@@ -184,7 +184,7 @@ function calView() {
 function readView() {
   var d = S.day, m = S.home.mine[d] || { verse: '', done: false };
   var body = h('div', { class: 'card' }, '말씀을 불러오는 중…');
-  var verse = h('textarea', { placeholder: '은혜 받은 성경구절을 적어 보세요', maxlength: 2000 }, m.verse);
+  var verse = h('textarea', { placeholder: '은혜 받은 성경구절을 적어 보세요 (모두에게 보입니다)', maxlength: 2000 }, m.verse);
   function save(btn, done) { return call('apiSaveRecord', [S.token, d, verse.value, done === undefined ? null : done], btn).then(function (r) { S.home.mine[d] = r; toast(done ? d + '일차 완독! 🎉' : '저장했습니다'); }); }
   var doneBtn = h('button', { style: 'width:100%;padding:14px;font-size:17px', class: m.done ? 'line' : '', disabled: d > todayNo(), onclick: function () {
     if (S.home.mine[d] && S.home.mine[d].done) { if (confirm('완독을 취소할까요?')) save(doneBtn, false).then(function () { go('read'); }); }
@@ -196,7 +196,15 @@ function readView() {
       h('b', {}, d + '일차 · ' + dateOf(d)),
       h('button', { class: 'line', disabled: d === 100, onclick: function () { S.day = d + 1; go('read'); } }, '다음 ▶'));
   }
-  var saveBtn = h('button', { onclick: function () { save(saveBtn); } }, '저장');
+  var together = h('div', { class: 'card' }, '불러오는 중…');
+  function showTogether(t) {
+    together.replaceChildren(h('h2', {}, '함께 읽는 성도'),
+      h('div', { class: 'sub' }, '완독 ' + t.done.length + '명'), h('div', { class: 'text' }, t.done.join(', ') || '아직 완독한 분이 없습니다.'),
+      h('h3', {}, '은혜 받은 말씀'),
+      h('div', {}, t.verses.length ? t.verses.map(function (v) { return h('div', { class: 'reply' }, h('b', {}, v.name), h('div', { class: 'text' }, v.text)); }) : h('div', { class: 'sub' }, '아직 올라온 말씀이 없습니다.')));
+  }
+  function refresh() { call('apiReading', [S.token, d]).then(function (r) { if (r.day === S.day) showTogether(r.together); }); }
+  var saveBtn = h('button', { onclick: function () { save(saveBtn).then(refresh); } }, '저장');
   var shareBtn = h('button', { class: 'line', onclick: function () {
     if (!verse.value.trim()) return toast('구절을 먼저 적어 주세요');
     save(shareBtn).then(function () { return call('apiAddPost', [S.token, d, verse.value], shareBtn); }).then(function () { go('share'); });
@@ -206,9 +214,11 @@ function readView() {
     body,
     h('div', { class: 'card' }, doneBtn),
     h('div', { class: 'card' }, h('h2', {}, '은혜 받은 말씀'), verse, h('div', { class: 'row', style: 'margin-top:10px' }, saveBtn, shareBtn)),
+    together,
     pager());
   call('apiReading', [S.token, d]).then(function (r) {
     if (r.day !== S.day) return;
+    showTogether(r.together);
     if (!r.chapters.length) return body.replaceChildren('아직 성경 본문이 등록되지 않았습니다. 가지고 계신 성경으로 읽어 주세요.');
     body.replaceChildren.apply(body, r.chapters.map(function (c) {
       return h('section', {}, h('h3', {}, c.title), c.verses.map(function (v) { return h('p', { class: 'verse' }, h('sup', {}, String(v[0])), v[1]); }));
@@ -245,9 +255,9 @@ function askView() {
   app.textContent = '불러오는 중…';
   function render(list) {
     if (S.tab !== 'ask') return;
-    app.replaceChildren.apply(app, [writeBox('궁금해요', '말씀을 읽다가 궁금한 점을 물어보세요. 목회자가 답합니다.', 'apiAsk', render)].concat(list.map(function (q) {
+    app.replaceChildren.apply(app, [writeBox('궁금해요', '궁금한 점을 물어보세요. 질문과 답변은 본인과 목회자만 봅니다.', 'apiAsk', render)].concat(list.map(function (q) {
       var form = null;
-      if (S.home.me.pastor) {
+      if (S.home.me.admin) {
         var ta = h('textarea', { placeholder: '답변 (목회자)' }, q.answer);
         var b = h('button', { onclick: function () { call('apiAnswer', [S.token, q.id, ta.value], b).then(render); } }, q.answer ? '답변 고치기' : '답변 올리기');
         form = h('div', {}, ta, b);
@@ -314,9 +324,9 @@ function adminView() {
       h('div', { class: 'card' }, h('h2', {}, '교회 입장코드'), code, b2),
       h('div', { class: 'card' }, h('h2', {}, '성경 본문'), info, file, b3, h('div', { class: 'sub' }, '개역한글 TXT만 올려 주세요. 여러 파일을 함께 고를 수 있습니다.')),
       h('div', { class: 'card' }, h('h2', {}, '성도 ' + a.members.length + '명'), a.members.map(function (m) {
-        var chk = h('input', { type: 'checkbox', checked: m.pastor, onchange: function () { call('apiSetPastor', [S.token, m.id, chk.checked]).then(function (r) { if (m.id === S.home.me.id) S.home.me.pastor = chk.checked; render(r); }); } });
+        var chk = h('input', { type: 'checkbox', checked: m.admin, disabled: m.id === S.home.me.id, onchange: function () { call('apiSetAdmin', [S.token, m.id, chk.checked]).then(render); } });
         return h('div', { class: 'row', style: 'border-top:1px solid var(--line);padding:8px 0' }, h('span', {}, h('b', {}, m.name), ' ', h('span', { class: 'sub' }, m.done + '일 읽음')),
-          h('span', {}, h('label', {}, chk, '목회자'), h('button', { class: 'tiny', onclick: function () { if (confirm(m.name + ' 님의 비밀번호를 새로 만들까요?')) call('apiResetPw', [S.token, m.id]).then(function (r) { alert(r.name + ' 임시 비밀번호: ' + r.pw); }); } }, '비밀번호 초기화')));
+          h('span', {}, h('label', {}, chk, '목회자(관리자)'), h('button', { class: 'tiny', onclick: function () { if (confirm(m.name + ' 님의 비밀번호를 새로 만들까요?')) call('apiResetPw', [S.token, m.id]).then(function (r) { alert(r.name + ' 임시 비밀번호: ' + r.pw); }); } }, '비밀번호 초기화')));
       })));
   }
   call('apiAdmin', [S.token]).then(render);
