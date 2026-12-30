@@ -82,12 +82,81 @@ function call(fn, args, btn) {
   });
 }
 var since = 0, unread = {};
+function kst() { return new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10); }
+function load(k) { try { return JSON.parse(localStorage.getItem('b100:' + k)); } catch (e) { return null; } }
+function keep(k, v) { try { localStorage.setItem('b100:' + k, JSON.stringify(v)); } catch (e) {} }
+function forget() { try { Object.keys(localStorage).forEach(function (k) { if (k.indexOf('b100:') === 0) localStorage.removeItem(k); }); } catch (e) {} }
+/* 화면을 다시 그려도 쓰던 글은 그대로 둡니다 */
+function redraw(fn) {
+  var typed = {}, active = document.activeElement && document.activeElement.dataset.k;
+  [].forEach.call(app.querySelectorAll('[data-k]'), function (el) { if (el.tagName === 'SELECT' || el.value !== el.defaultValue) typed[el.dataset.k] = el.value; });
+  var y = window.scrollY;
+  fn();
+  [].forEach.call(app.querySelectorAll('[data-k]'), function (el) { if (el.dataset.k in typed) el.value = typed[el.dataset.k]; if (el.dataset.k === active) el.focus(); });
+  window.scrollTo(0, y);
+}
+/* 저장해 둔 것을 바로 보여 주고, 서버에서 새것이 오면 바꿉니다 */
+var gen = {}; /* 보내기 전에 받아 둔 옛 목록이 새 글을 덮지 않게 */
+function show(key, fn, args, render) {
+  var old = load(key), token = S.token, g = gen[key] || 0;
+  if (old) render(old);
+  call(fn, args).then(function (v) {
+    if (S.token !== token || (gen[key] || 0) !== g) return;
+    var same = JSON.stringify(v) === JSON.stringify(load(key));
+    keep(key, v);
+    if (!old || !same) redraw(function () { render(v); });
+  });
+}
+
+/* ---------- 성경 본문: 기기에 미리 내려받기 ---------- */
+var TEXT = {}, prefetching = false;
+function textCache() { return window.caches ? caches.open('bible100-text') : Promise.resolve(null); }
+function textKey(d) { return 'https://bible.local/' + S.home.ver + '/' + d; }
+function storeText(d, chapters) {
+  TEXT[d] = chapters;
+  textCache().then(function (c) { if (c) c.put(textKey(d), new Response(JSON.stringify(chapters))); });
+}
+function cachedText(d) {
+  if (TEXT[d]) return Promise.resolve(TEXT[d]);
+  return textCache().then(function (c) { return c && c.match(textKey(d)); })
+    .then(function (r) { return r ? r.json() : null; })
+    .then(function (v) { if (v) TEXT[d] = v; return v; });
+}
+function getText(d) {
+  return cachedText(d).then(function (v) {
+    if (v) return v;
+    return call('apiText', [S.token, d, 1]).then(function (r) { var c = r.days[d] || []; if (c.length) storeText(d, c); return c; });
+  });
+}
+function prefetch() {
+  if (prefetching) return;
+  prefetching = true;
+  var today = clamp(todayNo()), days = [];
+  for (var i = 0; i < 100; i++) days.push((today - 1 + i) % 100 + 1); /* 오늘부터 차례로 */
+  days.reduce(function (p, d) {
+    return p.then(function (go) {
+      if (!go || !S.token) return false;
+      return cachedText(d).then(function (v) {
+        if (v) return true;
+        var from = Math.floor((d - 1) / 10) * 10 + 1;
+        return api('apiText', [S.token, from, 10]).then(function (r) {
+          Object.keys(r.days).forEach(function (k) { storeText(k, r.days[k]); });
+          return !!r.days[d];
+        });
+      });
+    });
+  }, Promise.resolve(true)).catch(function () { prefetching = false; });
+}
 function checkNews() {
   if (!S.token || document.hidden) return;
   call('apiNews', [S.token, since]).then(function (r) {
     since = r.now;
     if (!r.items.length) return;
-    r.items.forEach(function (i) { var t = { 나눔: 'share', 질문: 'ask' }[i.kind]; if (t && t !== S.tab) unread[t] = true; });
+    r.items.forEach(function (i) {
+      var t = { 나눔: 'share', 질문: 'ask' }[i.kind];
+      if (!t) return;
+      if (t !== S.tab) unread[t] = true; else (t === 'share' ? shareView : askView)();
+    });
     toast(r.items.slice(-3).map(function (i) { return i.text; }).join('\n'));
     mark();
   });
@@ -130,7 +199,7 @@ document.addEventListener('visibilitychange', clearBadge);
 clearBadge();
 function logout() {
   var old = S.token; /* 로그아웃하면 이 기기의 알림도 끕니다 */
-  if (old) subscription().then(function (s) { if (s) api('apiPushUnsub', [old, s.endpoint]).catch(function () {}).then(function () { s.unsubscribe(); }); }); since = 0; unread = {}; store(''); S.token = null; document.getElementById('nav').hidden = true; document.getElementById('who').textContent = ''; loginView(); }
+  if (old) subscription().then(function (s) { if (s) api('apiPushUnsub', [old, s.endpoint]).catch(function () {}).then(function () { s.unsubscribe(); }); }); since = 0; unread = {}; forget(); TEXT = {}; prefetching = false; store(''); S.token = null; document.getElementById('nav').hidden = true; document.getElementById('who').textContent = ''; loginView(); }
 
 function loginView(signup) {
   var name = h('input', { placeholder: '이름', maxlength: 20 }), pw = h('input', { type: 'password', placeholder: '비밀번호 (4자 이상)' });
@@ -138,7 +207,9 @@ function loginView(signup) {
   var go = h('button', { type: 'submit' }, signup ? '처음 등록하기' : '들어가기');
   app.replaceChildren(h('form', { class: 'card', onsubmit: function (e) {
       e.preventDefault();
-      call(signup ? 'apiSignup' : 'apiLogin', [{ name: name.value, pw: pw.value, code: code.value }], go).then(function (r) { S.token = r.token; store(r.token); loadHome(); });
+      var label = go.textContent; go.textContent = '확인 중…'; go.disabled = true;
+      api(signup ? 'apiSignup' : 'apiLogin', [{ name: name.value, pw: pw.value, code: code.value }]).then(function (r) { forget(); S.token = r.token; store(r.token); loadHome(); })
+        .catch(function (err) { go.textContent = label; go.disabled = false; toast(err.message); });
     } },
     h('h2', {}, signup ? '처음 오셨군요' : '우리는교회 성도 로그인'), signup ? code : null, name, pw,
     h('div', { class: 'row' }, go, h('button', { type: 'button', class: 'tiny', onclick: function () { loginView(!signup); } }, signup ? '이미 등록했어요' : '처음이에요 (등록)'))));
@@ -149,11 +220,34 @@ function todayNo() {
 }
 function dateOf(d) { var t = new Date(Date.parse(S.home.start) + (d - 1) * 86400000); return (t.getUTCMonth() + 1) + '/' + t.getUTCDate(); }
 function clamp(d) { return Math.min(100, Math.max(1, d)); }
+var pending = 0;
+/* 나눔·질문 화면도 누르기 전에 미리 받아 둠 */
+function warm() {
+  var token = S.token, d = clamp(todayNo());
+  [['posts', 'apiPosts', [token]], ['questions', 'apiQuestions', [token]], ['together' + d, 'apiTogether', [token, d]]].forEach(function (x) {
+    var g = gen[x[0]] || 0;
+    api(x[1], x[2]).then(function (v) { if (S.token === token && (gen[x[0]] || 0) === g) keep(x[0], v); }).catch(function () {});
+  });
+}
+function setHome(r) {
+  r.today = kst();
+  if (pending && S.home) r.mine = S.home.mine;
+  var ver = S.home && S.home.ver;
+  if (ver && ver !== r.ver) { TEXT = {}; prefetching = false; if (window.caches) caches.delete('bible100-text'); }
+  S.home = r;
+  document.getElementById('who').replaceChildren(r.me.name + (r.me.admin ? ' (목회자)' : '') + ' ', h('button', { class: 'tiny', style: 'color:#fff', onclick: logout }, '나가기'));
+}
 function loadHome() {
+  var old = load('home');
+  if (old) { setHome(old); S.day = clamp(todayNo()); go('cal'); }
+  else app.textContent = '처음 한 번만 불러오는 중입니다…';
   call('apiHome', [S.token]).then(function (r) {
-    S.home = r; S.day = clamp(todayNo());
-    document.getElementById('who').replaceChildren(r.me.name + (r.me.admin ? ' (목회자)' : '') + ' ', h('button', { class: 'tiny', style: 'color:#fff', onclick: logout }, '나가기'));
-    go('cal');
+    var before = old && JSON.stringify([old.start, old.mine, old.me, old.ver]);
+    setHome(r); keep('home', r);
+    if (!old) { S.day = clamp(todayNo()); go('cal'); }
+    else if (before !== JSON.stringify([r.start, r.mine, r.me, r.ver]) && (S.tab === 'cal' || S.tab === 'read')) redraw(S.tab === 'cal' ? calView : readView);
+    prefetch();
+    warm();
     checkNews();
   });
 }
@@ -181,14 +275,41 @@ function calView() {
     h('div', { class: 'card' }, h('div', { class: 'grid' }, cells)));
 }
 
+var queue = Promise.resolve();
+function saveRecord(d, verse, done) {
+  var before = S.home.mine[d] || { verse: '', done: false }, token = S.token;
+  S.home.mine[d] = { verse: verse, done: done === null ? before.done : done };
+  keep('home', S.home);
+  var key = 'together' + d, t = load(key);
+  if (t) { /* 함께 보는 칸에도 바로 반영 */
+    var me = S.home.me.name;
+    t.done = t.done.filter(function (n) { return n !== me; });
+    if (S.home.mine[d].done) t.done.push(me);
+    t.verses = t.verses.filter(function (v) { return v.name !== me; });
+    if (verse.trim()) t.verses.push({ name: me, text: verse });
+    keep(key, t);
+  }
+  pending++;
+  var job = queue.then(function () { return api('apiSaveRecord', [token, d, verse, done]); });
+  queue = job.then(function () { pending--; }, function (e) {
+    pending--;
+    if (S.token !== token) return;
+    S.home.mine[d] = before; keep('home', S.home);
+    toast('저장하지 못했습니다. ' + e.message);
+    if (S.tab === 'read' && S.day === d) redraw(readView);
+  });
+  return job;
+}
 function readView() {
   var d = S.day, m = S.home.mine[d] || { verse: '', done: false };
   var body = h('div', { class: 'card' }, '말씀을 불러오는 중…');
-  var verse = h('textarea', { placeholder: '은혜 받은 성경구절을 적어 보세요 (모두에게 보입니다)', maxlength: 2000 }, m.verse);
-  function save(btn, done) { return call('apiSaveRecord', [S.token, d, verse.value, done === undefined ? null : done], btn).then(function (r) { S.home.mine[d] = r; toast(done ? d + '일차 완독! 🎉' : '저장했습니다'); }); }
+  var verse = h('textarea', { placeholder: '은혜 받은 성경구절을 적어 보세요 (모두에게 보입니다)', maxlength: 2000, 'data-k': 'verse' + d }, m.verse);
   var doneBtn = h('button', { style: 'width:100%;padding:14px;font-size:17px', class: m.done ? 'line' : '', disabled: d > todayNo(), onclick: function () {
-    if (S.home.mine[d] && S.home.mine[d].done) { if (confirm('완독을 취소할까요?')) save(doneBtn, false).then(function () { go('read'); }); }
-    else save(doneBtn, true).then(function () { go('read'); });
+    var done = !(S.home.mine[d] && S.home.mine[d].done);
+    if (!done && !confirm('완독을 취소할까요?')) return;
+    saveRecord(d, verse.value, done).catch(function () {});
+    if (done) toast(d + '일차 완독! 🎉');
+    redraw(readView);
   } }, m.done ? '✅ ' + d + '일차 완독함' : d > todayNo() ? d + '일차는 ' + dateOf(d) + '부터' : d + '일차 완독');
   function pager() {
     return h('div', { class: 'row', style: 'margin-bottom:12px' },
@@ -196,19 +317,30 @@ function readView() {
       h('b', {}, d + '일차 · ' + dateOf(d)),
       h('button', { class: 'line', disabled: d === 100, onclick: function () { S.day = d + 1; go('read'); } }, '다음 ▶'));
   }
-  var together = h('div', { class: 'card' }, '불러오는 중…');
+  var together = h('div', { class: 'card' }, '함께 읽는 성도를 불러오는 중…');
   function showTogether(t) {
     together.replaceChildren(h('h2', {}, '함께 읽는 성도'),
       h('div', { class: 'sub' }, '완독 ' + t.done.length + '명'), h('div', { class: 'text' }, t.done.join(', ') || '아직 완독한 분이 없습니다.'),
       h('h3', {}, '은혜 받은 말씀'),
       h('div', {}, t.verses.length ? t.verses.map(function (v) { return h('div', { class: 'reply' }, h('b', {}, v.name), h('div', { class: 'text' }, v.text)); }) : h('div', { class: 'sub' }, '아직 올라온 말씀이 없습니다.')));
   }
-  function refresh() { call('apiReading', [S.token, d]).then(function (r) { if (r.day === S.day) showTogether(r.together); }); }
-  var saveBtn = h('button', { onclick: function () { save(saveBtn).then(refresh); } }, '저장');
+  var saveBtn = h('button', { onclick: function () {
+    saveRecord(d, verse.value, null).catch(function () {});
+    toast('저장했습니다'); redraw(readView);
+  } }, '저장');
   var shareBtn = h('button', { class: 'line', onclick: function () {
-    if (!verse.value.trim()) return toast('구절을 먼저 적어 주세요');
-    save(shareBtn).then(function () { return call('apiAddPost', [S.token, d, verse.value], shareBtn); }).then(function () { go('share'); });
+    var text = verse.value;
+    if (!text.trim()) return toast('구절을 먼저 적어 주세요');
+    saveRecord(d, text, null).catch(function () {});
+    S.day = d; go('share');
+    addPost(d, text);
   } }, '은혜 나눔에 올리기');
+  function showText(chapters) {
+    if (!chapters.length) return body.replaceChildren('아직 성경 본문이 등록되지 않았습니다. 가지고 계신 성경으로 읽어 주세요.');
+    body.replaceChildren.apply(body, chapters.map(function (c) {
+      return h('section', {}, h('h3', {}, c.title), c.verses.map(function (v) { return h('p', { class: 'verse' }, h('sup', {}, String(v[0])), v[1]); }));
+    }));
+  }
   app.replaceChildren(pager(),
     h('div', { class: 'card' }, h('h2', {}, S.home.plan[d - 1]), h('div', { class: 'sub' }, '성경전서 개역한글판')),
     body,
@@ -216,60 +348,105 @@ function readView() {
     h('div', { class: 'card' }, h('h2', {}, '은혜 받은 말씀'), verse, h('div', { class: 'row', style: 'margin-top:10px' }, saveBtn, shareBtn)),
     together,
     pager());
-  call('apiReading', [S.token, d]).then(function (r) {
-    if (r.day !== S.day) return;
-    showTogether(r.together);
-    if (!r.chapters.length) return body.replaceChildren('아직 성경 본문이 등록되지 않았습니다. 가지고 계신 성경으로 읽어 주세요.');
-    body.replaceChildren.apply(body, r.chapters.map(function (c) {
-      return h('section', {}, h('h3', {}, c.title), c.verses.map(function (v) { return h('p', { class: 'verse' }, h('sup', {}, String(v[0])), v[1]); }));
-    }));
-  });
+  if (TEXT[d]) showText(TEXT[d]); else getText(d).then(function (c) { if (body.isConnected) showText(c); });
+  var old = load('together' + d);
+  if (old) showTogether(old);
+  if (!pending) api('apiTogether', [S.token, d]).then(function (t) { keep('together' + d, t); if (together.isConnected) showTogether(t); }).catch(function () {});
 }
 
-function del(kind, id, render) {
-  return h('button', { class: 'tiny', onclick: function () { if (confirm('지울까요?')) call('apiDelete', [S.token, kind, id]).then(render); } }, '삭제');
+/* 화면에 먼저 반영하고 서버에 보냅니다. 실패하면 되돌리고 쓴 글을 돌려줍니다 */
+function send(key, change, fn, args, render, restore) {
+  var before = load(key) || [], token = S.token;
+  gen[key] = (gen[key] || 0) + 1;
+  if (before) { var next = JSON.parse(JSON.stringify(before)); change(next); keep(key, next); redraw(function () { render(next); }); }
+  api(fn, args).then(function (list) {
+    if (S.token !== token) return;
+    keep(key, list); redraw(function () { render(list); });
+  }).catch(function (e) {
+    if (e.message === 'LOGIN') return logout();
+    toast('보내지 못했습니다. ' + e.message);
+    if (before) { keep(key, before); redraw(function () { render(before); }); }
+    if (restore) restore();
+  });
 }
-function writeBox(title, placeholder, fn, render) {
-  var sel = h('select', {}, S.home.plan.map(function (p, i) { return h('option', { value: i + 1, selected: i + 1 === S.day }, (i + 1) + '일차 · ' + p); }));
-  var ta = h('textarea', { placeholder: placeholder });
-  var b = h('button', { onclick: function () { call(fn, [S.token, Number(sel.value), ta.value], b).then(render); } }, '올리기');
+function draft(k, text) { var el = app.querySelector('[data-k="' + k + '"]'); if (el && !el.value) el.value = text; }
+function temp(extra) { var o = { id: 'tmp' + Date.now(), name: S.home.me.name, at: '보내는 중…', can: false, comments: [] }; for (var k in extra) o[k] = extra[k]; return o; }
+function del(kind, id, key, render) {
+  return h('button', { class: 'tiny', onclick: function () {
+    if (!confirm('지울까요?')) return;
+    send(key, function (l) {
+      for (var i = l.length - 1; i >= 0; i--) {
+        if (l[i].id === id) l.splice(i, 1);
+        else if (l[i].comments) l[i].comments = l[i].comments.filter(function (c) { return c.id !== id; });
+      }
+    }, 'apiDelete', [S.token, kind, id], render);
+  } }, '삭제');
+}
+function writeBox(title, placeholder, onSend) {
+  var sel = h('select', { 'data-k': title + 'day' }, S.home.plan.map(function (p, i) { return h('option', { value: i + 1, selected: i + 1 === S.day }, (i + 1) + '일차 · ' + p); }));
+  var ta = h('textarea', { placeholder: placeholder, 'data-k': title });
+  var b = h('button', { onclick: function () {
+    var text = ta.value.trim();
+    if (!text) return toast('내용을 입력해 주세요.');
+    ta.value = '';
+    onSend(Number(sel.value), text);
+  } }, '올리기');
   return h('div', { class: 'card' }, h('h2', {}, title), sel, ta, b);
 }
+function renderPosts(list) {
+  if (S.tab !== 'share') return;
+  app.replaceChildren.apply(app, [writeBox('은혜 나누기', '받은 은혜를 나눠 주세요', addPost)].concat(list.map(function (p) {
+    var k = 'c' + p.id, input = h('input', { placeholder: '댓글 달기', maxlength: 1000, 'data-k': k });
+    var sending = p.id.indexOf('tmp') === 0;
+    return h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('b', {}, p.name), h('span', { class: 'sub' }, p.day + '일차 · ' + p.at)),
+      h('div', { class: 'text' }, p.text), p.can ? del('post', p.id, 'posts', renderPosts) : null,
+      p.comments.map(function (c) { return h('div', { class: 'reply' }, h('b', {}, c.name), ' ', h('span', { class: 'sub' }, c.at), h('div', { class: 'text' }, c.text), c.can ? del('comment', c.id, 'posts', renderPosts) : null); }),
+      sending ? null : h('form', { class: 'row', style: 'flex-wrap:nowrap', onsubmit: function (e) {
+        e.preventDefault();
+        var text = input.value.trim();
+        if (!text) return;
+        input.value = '';
+        send('posts', function (l) { l.forEach(function (x) { if (x.id === p.id) x.comments.push(temp({ text: text })); }); },
+          'apiAddComment', [S.token, p.id, text], renderPosts, function () { draft(k, text); });
+      } }, input, h('button', { type: 'submit', class: 'line' }, '등록')));
+  })));
+}
+function addPost(d, text) {
+  send('posts', function (l) { l.unshift(temp({ day: d, text: text })); }, 'apiAddPost', [S.token, d, text], renderPosts, function () { draft('은혜 나누기', text); });
+}
 function shareView() {
-  app.textContent = '불러오는 중…';
-  function render(list) {
-    if (S.tab !== 'share') return;
-    app.replaceChildren.apply(app, [writeBox('은혜 나누기', '받은 은혜를 나눠 주세요', 'apiAddPost', render)].concat(list.map(function (p) {
-      var input = h('input', { placeholder: '댓글 달기', maxlength: 1000 });
-      var b = h('button', { type: 'submit', class: 'line' }, '등록');
-      return h('div', { class: 'card' },
-        h('div', { class: 'row' }, h('b', {}, p.name), h('span', { class: 'sub' }, p.day + '일차 · ' + p.at)),
-        h('div', { class: 'text' }, p.text), p.can ? del('post', p.id, render) : null,
-        p.comments.map(function (c) { return h('div', { class: 'reply' }, h('b', {}, c.name), ' ', h('span', { class: 'sub' }, c.at), h('div', { class: 'text' }, c.text), c.can ? del('comment', c.id, render) : null); }),
-        h('form', { class: 'row', style: 'flex-wrap:nowrap', onsubmit: function (e) { e.preventDefault(); call('apiAddComment', [S.token, p.id, input.value], b).then(render); } }, input, b));
-    })));
-  }
-  call('apiPosts', [S.token]).then(render);
+  if (!load('posts')) app.textContent = '불러오는 중…';
+  show('posts', 'apiPosts', [S.token], renderPosts);
+}
+function addQuestion(d, text) {
+  send('questions', function (l) { l.unshift(temp({ day: d, text: text, answer: '', by: '' })); }, 'apiAsk', [S.token, d, text], renderQuestions, function () { draft('궁금해요', text); });
+}
+function renderQuestions(list) {
+  if (S.tab !== 'ask') return;
+  app.replaceChildren.apply(app, [writeBox('궁금해요', '궁금한 점을 물어보세요. 질문과 답변은 본인과 목회자만 봅니다.', addQuestion)].concat(list.map(function (q) {
+    var form = null, k = 'a' + q.id;
+    if (S.home.me.admin && q.id.indexOf('tmp') !== 0) {
+      var ta = h('textarea', { placeholder: '답변 (목회자)', 'data-k': k }, q.answer);
+      var b = h('button', { onclick: function () {
+        var text = ta.value.trim();
+        if (!text) return toast('답변을 입력해 주세요.');
+        ta.defaultValue = ta.value;
+        send('questions', function (l) { l.forEach(function (x) { if (x.id === q.id) { x.answer = text; x.by = S.home.me.name; } }); },
+          'apiAnswer', [S.token, q.id, text], renderQuestions, function () { var el = app.querySelector('[data-k="' + k + '"]'); if (el) el.value = text; });
+      } }, q.answer ? '답변 고치기' : '답변 올리기');
+      form = h('div', {}, ta, b);
+    }
+    return h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('b', {}, q.name), h('span', { class: 'sub' }, q.day + '일차 · ' + q.at)),
+      h('div', { class: 'text' }, q.text), q.can ? del('question', q.id, 'questions', renderQuestions) : null,
+      q.answer ? h('div', { class: 'answer' }, h('b', {}, q.by + ' 목회자 답변'), h('div', { class: 'text' }, q.answer)) : h('div', { class: 'sub' }, '답변을 기다리고 있습니다'),
+      form);
+  })));
 }
 function askView() {
-  app.textContent = '불러오는 중…';
-  function render(list) {
-    if (S.tab !== 'ask') return;
-    app.replaceChildren.apply(app, [writeBox('궁금해요', '궁금한 점을 물어보세요. 질문과 답변은 본인과 목회자만 봅니다.', 'apiAsk', render)].concat(list.map(function (q) {
-      var form = null;
-      if (S.home.me.admin) {
-        var ta = h('textarea', { placeholder: '답변 (목회자)' }, q.answer);
-        var b = h('button', { onclick: function () { call('apiAnswer', [S.token, q.id, ta.value], b).then(render); } }, q.answer ? '답변 고치기' : '답변 올리기');
-        form = h('div', {}, ta, b);
-      }
-      return h('div', { class: 'card' },
-        h('div', { class: 'row' }, h('b', {}, q.name), h('span', { class: 'sub' }, q.day + '일차 · ' + q.at)),
-        h('div', { class: 'text' }, q.text), q.can ? del('question', q.id, render) : null,
-        q.answer ? h('div', { class: 'answer' }, h('b', {}, q.by + ' 목회자 답변'), h('div', { class: 'text' }, q.answer)) : h('div', { class: 'sub' }, '답변을 기다리고 있습니다'),
-        form);
-    })));
-  }
-  call('apiQuestions', [S.token]).then(render);
+  if (!load('questions')) app.textContent = '불러오는 중…';
+  show('questions', 'apiQuestions', [S.token], renderQuestions);
 }
 
 var ABBR = '창 출 레 민 신 수 삿 룻 삼상 삼하 왕상 왕하 대상 대하 스 느 에 욥 시 잠 전 아 사 렘 애 겔 단 호 욜 암 옵 욘 미 나 합 습 학 슥 말 마 막 눅 요 행 롬 고전 고후 갈 엡 빌 골 살전 살후 딤전 딤후 딛 몬 히 약 벧전 벧후 요일 요이 요삼 유 계'.split(' ');
@@ -302,12 +479,12 @@ function readFile(f) {
   });
 }
 function adminView() {
-  app.textContent = '불러오는 중…';
+  if (!load('admin')) app.textContent = '불러오는 중…';
   function render(a) {
     if (S.tab !== 'admin') return;
     var date = h('input', { type: 'date', value: a.start }), code = h('input', { value: a.code });
-    var b1 = h('button', { onclick: function () { call('apiSetStart', [S.token, date.value], b1).then(function (r) { S.home.start = r.start; toast('시작일을 바꿨습니다'); render(r); }); } }, '시작일 저장');
-    var b2 = h('button', { onclick: function () { call('apiSetCode', [S.token, code.value], b2).then(function (r) { toast('입장코드를 바꿨습니다'); render(r); }); } }, '입장코드 저장');
+    var b1 = h('button', { onclick: function () { call('apiSetStart', [S.token, date.value], b1).then(function (r) { S.home.start = r.start; toast('시작일을 바꿨습니다'); keep('admin', r); render(r); }); } }, '시작일 저장');
+    var b2 = h('button', { onclick: function () { call('apiSetCode', [S.token, code.value], b2).then(function (r) { toast('입장코드를 바꿨습니다'); keep('admin', r); render(r); }); } }, '입장코드 저장');
     var info = h('div', { class: 'sub' }, '등록된 본문: ' + a.chapters + ' / 1189장');
     var file = h('input', { type: 'file', accept: '.txt', multiple: true });
     var b3 = h('button', { onclick: function () {
@@ -316,7 +493,7 @@ function adminView() {
         var p = parseBible(texts);
         if (p.missing.length) return info.textContent = '빠진 장 ' + p.missing.length + '개: ' + p.missing.slice(0, 5).join(', ') + ' … 저장하지 않았습니다.';
         info.textContent = '저장 중입니다. 잠시 기다려 주세요…';
-        call('apiImportBible', [S.token, p.chapters], b3).then(render);
+        call('apiImportBible', [S.token, p.chapters], b3).then(function (r) { keep('admin', r); TEXT = {}; prefetching = false; if (window.caches) caches.delete('bible100-text'); render(r); });
       });
     } }, '개역한글 본문 등록');
     app.replaceChildren(
@@ -324,12 +501,12 @@ function adminView() {
       h('div', { class: 'card' }, h('h2', {}, '교회 입장코드'), code, b2),
       h('div', { class: 'card' }, h('h2', {}, '성경 본문'), info, file, b3, h('div', { class: 'sub' }, '개역한글 TXT만 올려 주세요. 여러 파일을 함께 고를 수 있습니다.')),
       h('div', { class: 'card' }, h('h2', {}, '성도 ' + a.members.length + '명'), a.members.map(function (m) {
-        var chk = h('input', { type: 'checkbox', checked: m.admin, disabled: m.id === S.home.me.id, onchange: function () { call('apiSetAdmin', [S.token, m.id, chk.checked]).then(render); } });
+        var chk = h('input', { type: 'checkbox', checked: m.admin, disabled: m.id === S.home.me.id, onchange: function () { call('apiSetAdmin', [S.token, m.id, chk.checked]).then(function (r) { keep('admin', r); render(r); }); } });
         return h('div', { class: 'row', style: 'border-top:1px solid var(--line);padding:8px 0' }, h('span', {}, h('b', {}, m.name), ' ', h('span', { class: 'sub' }, m.done + '일 읽음')),
           h('span', {}, h('label', {}, chk, '목회자(관리자)'), h('button', { class: 'tiny', onclick: function () { if (confirm(m.name + ' 님의 비밀번호를 새로 만들까요?')) call('apiResetPw', [S.token, m.id]).then(function (r) { alert(r.name + ' 임시 비밀번호: ' + r.pw); }); } }, '비밀번호 초기화')));
       })));
   }
-  call('apiAdmin', [S.token]).then(render);
+  show('admin', 'apiAdmin', [S.token], render);
 }
 
 S.token = store();

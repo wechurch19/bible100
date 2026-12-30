@@ -1,5 +1,18 @@
 importScripts('config.js');
-self.addEventListener('install', function () { self.skipWaiting(); });
+var SHELL = 'bible100-shell';
+self.addEventListener('install', function (e) {
+  e.waitUntil(caches.open(SHELL).then(function (c) { return c.addAll(['./', './index.html', './config.js', './manifest.json']); }).then(function () { return self.skipWaiting(); }));
+});
+/* 화면 파일은 저장본으로 바로 열고, 새 파일은 뒤에서 받아 다음에 적용 */
+self.addEventListener('fetch', function (e) {
+  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== self.location.origin) return;
+  var cache = caches.open(SHELL);
+  var fresh = cache.then(function (c) {
+    return fetch(e.request, { cache: 'no-cache' }).then(function (r) { if (r.ok) c.put(e.request, r.clone()); return r; });
+  });
+  e.respondWith(cache.then(function (c) { return c.match(e.request, { ignoreSearch: true }); }).then(function (hit) { return hit || fresh; }));
+  e.waitUntil(fresh.catch(function () {}));
+});
 self.addEventListener('activate', function (e) { e.waitUntil(self.clients.claim()); });
 
 var KEY = self.registration.scope + '__badge';
