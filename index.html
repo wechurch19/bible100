@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2f5d50">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<title>100일 성경통독</title>
+<style>
+:root{--bg:#f7f4ed;--card:#fff;--ink:#2b2a27;--sub:#7a756b;--main:#2f5d50;--soft:#e3eee9;--gold:#b98a2e;--line:#e6e0d4}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:'Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR','Noto Sans CJK KR',sans-serif;font-size:16px;line-height:1.6;word-break:keep-all}
+header{background:var(--main);color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:center}
+header b{font-size:18px}
+main{max-width:720px;margin:0 auto;padding:14px 14px 90px}
+nav{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);display:flex;justify-content:center}
+nav button{flex:1;max-width:180px;border:0;background:none;color:var(--sub);padding:13px 4px;border-radius:0;font-size:14px}
+nav button.on{color:var(--main);font-weight:700;box-shadow:inset 0 3px var(--main)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
+h2{font-size:18px;margin:0 0 8px}h3{font-size:16px;margin:18px 0 6px;color:var(--main)}
+input,textarea,select{width:100%;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;margin:5px 0}
+input[type=checkbox]{width:auto;margin:0 6px 0 0}
+textarea{min-height:90px;resize:vertical}
+button{font:inherit;cursor:pointer;border:1px solid var(--main);background:var(--main);color:#fff;border-radius:10px;padding:9px 14px}
+button.line{background:#fff;color:var(--main)}
+button.tiny{border:0;background:none;color:var(--sub);font-size:13px;padding:2px 4px;text-decoration:underline}
+button:disabled{opacity:.4;cursor:default}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.sub{color:var(--sub);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+@media(min-width:560px){.grid{grid-template-columns:repeat(10,1fr)}}
+.cell{background:#fff;color:var(--ink);border:1px solid var(--line);padding:5px 0;line-height:1.3}
+.cell small{display:block;font-size:11px;color:var(--sub)}
+.cell.done{background:var(--main);border-color:var(--main);color:#fff}.cell.done small{color:#fff}
+.cell.today{outline:3px solid var(--gold)}
+.verse{margin:3px 0}.verse sup{color:var(--gold);font-weight:700;margin-right:5px}
+.text{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}
+.reply{border-left:3px solid var(--soft);padding-left:10px;margin-top:8px}
+.answer{background:var(--soft);border-radius:10px;padding:10px 12px;margin-top:8px}
+.bar{height:8px;background:var(--soft);border-radius:9px;overflow:hidden}.bar i{display:block;height:100%;background:var(--main)}
+nav button.new::after{content:' ●';color:#d4532f}
+#msg{white-space:pre-line;position:fixed;left:50%;bottom:70px;transform:translateX(-50%);background:#222;color:#fff;border-radius:10px;padding:10px 16px;display:none;max-width:90%;z-index:9}
+</style>
+</head>
+<body>
+<header><b>📖 100일 성경통독</b><span id="who"></span></header>
+<main id="app">불러오는 중…</main>
+<nav id="nav" hidden></nav>
+<div id="msg" role="status"></div>
+<script src="config.js"></script>
+<script>
+var S = { token: null, home: null, tab: 'cal', day: 1 };
+var app = document.getElementById('app');
+function store(v) { try { if (v === undefined) return localStorage.getItem('bible100'); v ? localStorage.setItem('bible100', v) : localStorage.removeItem('bible100'); } catch (e) { return null; } }
+function h(tag, attrs) {
+  var el = document.createElement(tag);
+  for (var k in attrs || {}) {
+    if (k.indexOf('on') === 0) el[k] = attrs[k];
+    else if (attrs[k] !== false && attrs[k] != null) el.setAttribute(k, attrs[k] === true ? '' : attrs[k]);
+  }
+  for (var i = 2; i < arguments.length; i++) [].concat(arguments[i]).forEach(function (c) {
+    if (c != null && c !== false) el.appendChild(typeof c === 'object' ? c : document.createTextNode(c));
+  });
+  return el;
+}
+function toast(t) { var m = document.getElementById('msg'); m.textContent = t; m.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(function () { m.style.display = 'none'; }, 3500); }
+function api(fn, args) {
+  if (!window.API_URL) return Promise.reject(new Error('config.js 에 서버 주소를 넣어 주세요.'));
+  return fetch(window.API_URL, { method: 'POST', body: JSON.stringify({ fn: fn, args: args }) })
+    .then(function (r) { return r.json(); }, function () { throw new Error('인터넷 연결을 확인해 주세요.'); })
+    .then(function (r) { if (!r.ok) throw new Error(r.error); return r.data; });
+}
+function call(fn, args, btn) {
+  if (btn) btn.disabled = true;
+  return new Promise(function (ok) {
+    api(fn, args).then(function (v) { if (btn) btn.disabled = false; ok(v); }, function (e) {
+      if (btn) btn.disabled = false;
+      if (e.message === 'LOGIN') return logout();
+      toast(e.message);
+    });
+  });
+}
+var since = 0, unread = {};
+function checkNews() {
+  if (!S.token || document.hidden) return;
+  call('apiNews', [S.token, since]).then(function (r) {
+    since = r.now;
+    if (!r.items.length) return;
+    r.items.forEach(function (i) { var t = { 나눔: 'share', 질문: 'ask' }[i.kind]; if (t && t !== S.tab) unread[t] = true; });
+    toast(r.items.slice(-3).map(function (i) { return i.text; }).join('\n'));
+    mark();
+  });
+}
+function mark() { [].forEach.call(document.querySelectorAll('nav button'), function (b) { b.classList.toggle('new', !!unread[b.dataset.tab]); }); }
+setInterval(checkNews, 60000);
+document.addEventListener('visibilitychange', checkNews);
+var canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+function keyBytes(s) { var t = atob(s.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(t, function (c) { return c.charCodeAt(0); }); }
+function subscription() { return canPush ? navigator.serviceWorker.ready.then(function (r) { return r.pushManager.getSubscription(); }) : Promise.resolve(null); }
+function pushOn() {
+  Notification.requestPermission().then(function (p) {
+    if (p !== 'granted') return toast('휴대폰 설정에서 알림을 허용해 주세요.');
+    call('apiPushKey', [S.token]).then(function (key) {
+      return navigator.serviceWorker.ready.then(function (r) { return r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }); });
+    }).then(function (sub) { return call('apiPushSub', [S.token, sub.endpoint]); })
+      .then(function () { toast('알림을 켰습니다'); if (S.tab === 'cal') calView(); })
+      .catch(function () { toast('알림을 켜지 못했습니다. 홈 화면에 추가한 앱에서 다시 해 주세요.'); });
+  });
+}
+function pushCard() {
+  var box = h('div', { class: 'card' }, h('h2', {}, '🔔 알림'));
+  if (!canPush) { box.appendChild(h('div', { class: 'sub' }, '아이폰은 Safari의 공유 버튼 → "홈 화면에 추가"한 뒤, 그 아이콘으로 열면 알림을 켤 수 있습니다.')); return box; }
+  subscription().then(function (sub) {
+    if (sub && Notification.permission === 'granted') {
+      call('apiPushSub', [S.token, sub.endpoint]);
+      var t = h('button', { class: 'line', onclick: function () { call('apiPushTest', [S.token], t).then(function () { toast('시험 알림을 보냈습니다'); }); } }, '시험 알림 받기');
+      box.append(h('div', { class: 'sub' }, '이 기기의 알림이 켜져 있습니다. 매일 8시·12시·18시와 새 소식이 있을 때 알려 드립니다.'), t);
+    } else box.append(h('div', { class: 'sub' }, '앱을 닫아도 성경읽기 알림과 새 소식을 받습니다.'), h('button', { onclick: pushOn }, '알림 켜기'));
+  });
+  return box;
+}
+function clearBadge() {
+  if (document.hidden) return;
+  if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function () {});
+  if (navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('clear');
+}
+document.addEventListener('visibilitychange', clearBadge);
+clearBadge();
+function logout() {
+  var old = S.token; /* 로그아웃하면 이 기기의 알림도 끕니다 */
+  if (old) subscription().then(function (s) { if (s) api('apiPushUnsub', [old, s.endpoint]).catch(function () {}).then(function () { s.unsubscribe(); }); }); since = 0; unread = {}; store(''); S.token = null; document.getElementById('nav').hidden = true; document.getElementById('who').textContent = ''; loginView(); }
+
+function loginView(signup) {
+  var name = h('input', { placeholder: '이름', maxlength: 20 }), pw = h('input', { type: 'password', placeholder: '비밀번호 (4자 이상)' });
+  var code = h('input', { placeholder: '교회 입장코드' });
+  var go = h('button', { type: 'submit' }, signup ? '처음 등록하기' : '들어가기');
+  app.replaceChildren(h('form', { class: 'card', onsubmit: function (e) {
+      e.preventDefault();
+      call(signup ? 'apiSignup' : 'apiLogin', [{ name: name.value, pw: pw.value, code: code.value }], go).then(function (r) { S.token = r.token; store(r.token); loadHome(); });
+    } },
+    h('h2', {}, signup ? '처음 오셨군요' : '우리는교회 성도 로그인'), signup ? code : null, name, pw,
+    h('div', { class: 'row' }, go, h('button', { type: 'button', class: 'tiny', onclick: function () { loginView(!signup); } }, signup ? '이미 등록했어요' : '처음이에요 (등록)'))));
+}
+
+function todayNo() {
+  return Math.round((Date.parse(S.home.today) - Date.parse(S.home.start)) / 86400000) + 1;
+}
+function dateOf(d) { var t = new Date(Date.parse(S.home.start) + (d - 1) * 86400000); return (t.getUTCMonth() + 1) + '/' + t.getUTCDate(); }
+function clamp(d) { return Math.min(100, Math.max(1, d)); }
+function loadHome() {
+  call('apiHome', [S.token]).then(function (r) {
+    S.home = r; S.day = clamp(todayNo());
+    document.getElementById('who').replaceChildren(r.me.name + (r.me.pastor ? ' (목회자)' : '') + ' ', h('button', { class: 'tiny', style: 'color:#fff', onclick: logout }, '나가기'));
+    go('cal');
+    checkNews();
+  });
+}
+function go(tab) {
+  S.tab = tab;
+  var tabs = [['cal', '100일 달력'], ['read', '오늘 말씀'], ['share', '은혜 나눔'], ['ask', '궁금해요']];
+  if (S.home.me.admin) tabs.push(['admin', '관리자']);
+  var nav = document.getElementById('nav'); nav.hidden = false;
+  nav.replaceChildren.apply(nav, tabs.map(function (t) { return h('button', { class: t[0] === tab ? 'on' : '', 'data-tab': t[0], onclick: function () { if (t[0] === 'read') S.day = clamp(todayNo()); go(t[0]); } }, t[1]); }));
+  delete unread[tab]; mark();
+  window.scrollTo(0, 0);
+  ({ cal: calView, read: readView, share: shareView, ask: askView, admin: adminView })[tab]();
+}
+
+function calView() {
+  var t = todayNo(), done = Object.keys(S.home.mine).filter(function (k) { return S.home.mine[k].done; }).length;
+  var head = t < 1 ? '시작까지 ' + (1 - t) + '일 남았습니다' : t > 100 ? '100일 여정이 끝났습니다' : '오늘은 ' + t + '일차입니다';
+  var cells = S.home.plan.map(function (label, i) {
+    var d = i + 1, m = S.home.mine[d];
+    return h('button', { class: 'cell' + (m && m.done ? ' done' : '') + (d === t ? ' today' : ''), title: label, onclick: function () { S.day = d; go('read'); } }, String(d), h('small', {}, dateOf(d)));
+  });
+  app.replaceChildren(
+    h('div', { class: 'card' }, h('h2', {}, head), h('div', { class: 'sub' }, '시작일 ' + S.home.start + ' · 읽은 날 ' + done + ' / 100'), h('div', { class: 'bar' }, h('i', { style: 'width:' + done + '%' }))),
+    pushCard(),
+    h('div', { class: 'card' }, h('div', { class: 'grid' }, cells)));
+}
+
+function readView() {
+  var d = S.day, m = S.home.mine[d] || { verse: '', done: false };
+  var body = h('div', { class: 'card' }, '말씀을 불러오는 중…');
+  var verse = h('textarea', { placeholder: '은혜 받은 성경구절을 적어 보세요', maxlength: 2000 }, m.verse);
+  function save(btn, done) { return call('apiSaveRecord', [S.token, d, verse.value, done === undefined ? null : done], btn).then(function (r) { S.home.mine[d] = r; toast(done ? d + '일차 완독! 🎉' : '저장했습니다'); }); }
+  var doneBtn = h('button', { style: 'width:100%;padding:14px;font-size:17px', class: m.done ? 'line' : '', disabled: d > todayNo(), onclick: function () {
+    if (S.home.mine[d] && S.home.mine[d].done) { if (confirm('완독을 취소할까요?')) save(doneBtn, false).then(function () { go('read'); }); }
+    else save(doneBtn, true).then(function () { go('read'); });
+  } }, m.done ? '✅ ' + d + '일차 완독함' : d > todayNo() ? d + '일차는 ' + dateOf(d) + '부터' : d + '일차 완독');
+  function pager() {
+    return h('div', { class: 'row', style: 'margin-bottom:12px' },
+      h('button', { class: 'line', disabled: d === 1, onclick: function () { S.day = d - 1; go('read'); } }, '◀ 이전'),
+      h('b', {}, d + '일차 · ' + dateOf(d)),
+      h('button', { class: 'line', disabled: d === 100, onclick: function () { S.day = d + 1; go('read'); } }, '다음 ▶'));
+  }
+  var saveBtn = h('button', { onclick: function () { save(saveBtn); } }, '저장');
+  var shareBtn = h('button', { class: 'line', onclick: function () {
+    if (!verse.value.trim()) return toast('구절을 먼저 적어 주세요');
+    save(shareBtn).then(function () { return call('apiAddPost', [S.token, d, verse.value], shareBtn); }).then(function () { go('share'); });
+  } }, '은혜 나눔에 올리기');
+  app.replaceChildren(pager(),
+    h('div', { class: 'card' }, h('h2', {}, S.home.plan[d - 1]), h('div', { class: 'sub' }, '성경전서 개역한글판')),
+    body,
+    h('div', { class: 'card' }, doneBtn),
+    h('div', { class: 'card' }, h('h2', {}, '은혜 받은 말씀'), verse, h('div', { class: 'row', style: 'margin-top:10px' }, saveBtn, shareBtn)),
+    pager());
+  call('apiReading', [S.token, d]).then(function (r) {
+    if (r.day !== S.day) return;
+    if (!r.chapters.length) return body.replaceChildren('아직 성경 본문이 등록되지 않았습니다. 가지고 계신 성경으로 읽어 주세요.');
+    body.replaceChildren.apply(body, r.chapters.map(function (c) {
+      return h('section', {}, h('h3', {}, c.title), c.verses.map(function (v) { return h('p', { class: 'verse' }, h('sup', {}, String(v[0])), v[1]); }));
+    }));
+  });
+}
+
+function del(kind, id, render) {
+  return h('button', { class: 'tiny', onclick: function () { if (confirm('지울까요?')) call('apiDelete', [S.token, kind, id]).then(render); } }, '삭제');
+}
+function writeBox(title, placeholder, fn, render) {
+  var sel = h('select', {}, S.home.plan.map(function (p, i) { return h('option', { value: i + 1, selected: i + 1 === S.day }, (i + 1) + '일차 · ' + p); }));
+  var ta = h('textarea', { placeholder: placeholder });
+  var b = h('button', { onclick: function () { call(fn, [S.token, Number(sel.value), ta.value], b).then(render); } }, '올리기');
+  return h('div', { class: 'card' }, h('h2', {}, title), sel, ta, b);
+}
+function shareView() {
+  app.textContent = '불러오는 중…';
+  function render(list) {
+    if (S.tab !== 'share') return;
+    app.replaceChildren.apply(app, [writeBox('은혜 나누기', '받은 은혜를 나눠 주세요', 'apiAddPost', render)].concat(list.map(function (p) {
+      var input = h('input', { placeholder: '댓글 달기', maxlength: 1000 });
+      var b = h('button', { type: 'submit', class: 'line' }, '등록');
+      return h('div', { class: 'card' },
+        h('div', { class: 'row' }, h('b', {}, p.name), h('span', { class: 'sub' }, p.day + '일차 · ' + p.at)),
+        h('div', { class: 'text' }, p.text), p.can ? del('post', p.id, render) : null,
+        p.comments.map(function (c) { return h('div', { class: 'reply' }, h('b', {}, c.name), ' ', h('span', { class: 'sub' }, c.at), h('div', { class: 'text' }, c.text), c.can ? del('comment', c.id, render) : null); }),
+        h('form', { class: 'row', style: 'flex-wrap:nowrap', onsubmit: function (e) { e.preventDefault(); call('apiAddComment', [S.token, p.id, input.value], b).then(render); } }, input, b));
+    })));
+  }
+  call('apiPosts', [S.token]).then(render);
+}
+function askView() {
+  app.textContent = '불러오는 중…';
+  function render(list) {
+    if (S.tab !== 'ask') return;
+    app.replaceChildren.apply(app, [writeBox('궁금해요', '말씀을 읽다가 궁금한 점을 물어보세요. 목회자가 답합니다.', 'apiAsk', render)].concat(list.map(function (q) {
+      var form = null;
+      if (S.home.me.pastor) {
+        var ta = h('textarea', { placeholder: '답변 (목회자)' }, q.answer);
+        var b = h('button', { onclick: function () { call('apiAnswer', [S.token, q.id, ta.value], b).then(render); } }, q.answer ? '답변 고치기' : '답변 올리기');
+        form = h('div', {}, ta, b);
+      }
+      return h('div', { class: 'card' },
+        h('div', { class: 'row' }, h('b', {}, q.name), h('span', { class: 'sub' }, q.day + '일차 · ' + q.at)),
+        h('div', { class: 'text' }, q.text), q.can ? del('question', q.id, render) : null,
+        q.answer ? h('div', { class: 'answer' }, h('b', {}, q.by + ' 목회자 답변'), h('div', { class: 'text' }, q.answer)) : h('div', { class: 'sub' }, '답변을 기다리고 있습니다'),
+        form);
+    })));
+  }
+  call('apiQuestions', [S.token]).then(render);
+}
+
+var ABBR = '창 출 레 민 신 수 삿 룻 삼상 삼하 왕상 왕하 대상 대하 스 느 에 욥 시 잠 전 아 사 렘 애 겔 단 호 욜 암 옵 욘 미 나 합 습 학 슥 말 마 막 눅 요 행 롬 고전 고후 갈 엡 빌 골 살전 살후 딤전 딤후 딛 몬 히 약 벧전 벧후 요일 요이 요삼 유 계'.split(' ');
+var FULL = '창세기 출애굽기 레위기 민수기 신명기 여호수아 사사기 룻기 사무엘상 사무엘하 열왕기상 열왕기하 역대상 역대하 에스라 느헤미야 에스더 욥기 시편 잠언 전도서 아가 이사야 예레미야 예레미야애가 에스겔 다니엘 호세아 요엘 아모스 오바댜 요나 미가 나훔 하박국 스바냐 학개 스가랴 말라기 마태복음 마가복음 누가복음 요한복음 사도행전 로마서 고린도전서 고린도후서 갈라디아서 에베소서 빌립보서 골로새서 데살로니가전서 데살로니가후서 디모데전서 디모데후서 디도서 빌레몬서 히브리서 야고보서 베드로전서 베드로후서 요한일서 요한이서 요한삼서 유다서 요한계시록'.split(' ');
+var COUNTS = [50,40,27,36,34,24,21,4,31,24,22,25,29,36,10,13,10,42,150,31,12,8,66,52,5,48,12,14,3,9,1,4,7,3,3,3,2,14,4,28,16,24,21,28,16,16,13,6,6,4,4,5,3,6,4,3,1,13,5,5,3,5,1,1,1,22];
+/* "창1:1 본문" 또는 "창세기 1:1 본문" 형식의 줄을 읽습니다 */
+function parseBible(texts) {
+  var data = {};
+  texts.join('\n').split(/\r?\n/).forEach(function (line) {
+    var m = /^\uFEFF?\s*([가-힣]+)\s*(\d+)\s*:\s*(\d+)\s+(.*)$/.exec(line);
+    if (!m) return;
+    var b = ABBR.indexOf(m[1]); if (b < 0) b = FULL.indexOf(m[1]); if (b < 0) return;
+    var t = m[4].replace(/^<[^>]*>\s*/, '').trim(); /* 소제목 제외 */
+    var key = b + ':' + Number(m[2]);
+    (data[key] = data[key] || {})[Number(m[3])] = t;
+  });
+  var chapters = [], missing = [];
+  COUNTS.forEach(function (n, b) {
+    for (var c = 1; c <= n; c++) {
+      var v = data[b + ':' + c];
+      if (!v) missing.push(FULL[b] + ' ' + c);
+      chapters.push(v ? Object.keys(v).map(Number).sort(function (x, y) { return x - y; }).map(function (k) { return [k, v[k]]; }) : []);
+    }
+  });
+  return { chapters: chapters, missing: missing };
+}
+function readFile(f) {
+  return f.arrayBuffer().then(function (buf) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { return new TextDecoder('euc-kr').decode(buf); }
+  });
+}
+function adminView() {
+  app.textContent = '불러오는 중…';
+  function render(a) {
+    if (S.tab !== 'admin') return;
+    var date = h('input', { type: 'date', value: a.start }), code = h('input', { value: a.code });
+    var b1 = h('button', { onclick: function () { call('apiSetStart', [S.token, date.value], b1).then(function (r) { S.home.start = r.start; toast('시작일을 바꿨습니다'); render(r); }); } }, '시작일 저장');
+    var b2 = h('button', { onclick: function () { call('apiSetCode', [S.token, code.value], b2).then(function (r) { toast('입장코드를 바꿨습니다'); render(r); }); } }, '입장코드 저장');
+    var info = h('div', { class: 'sub' }, '등록된 본문: ' + a.chapters + ' / 1189장');
+    var file = h('input', { type: 'file', accept: '.txt', multiple: true });
+    var b3 = h('button', { onclick: function () {
+      if (!file.files.length) return toast('텍스트 파일을 골라 주세요');
+      Promise.all([].map.call(file.files, readFile)).then(function (texts) {
+        var p = parseBible(texts);
+        if (p.missing.length) return info.textContent = '빠진 장 ' + p.missing.length + '개: ' + p.missing.slice(0, 5).join(', ') + ' … 저장하지 않았습니다.';
+        info.textContent = '저장 중입니다. 잠시 기다려 주세요…';
+        call('apiImportBible', [S.token, p.chapters], b3).then(render);
+      });
+    } }, '개역한글 본문 등록');
+    app.replaceChildren(
+      h('div', { class: 'card' }, h('h2', {}, '시작일 (모든 성도 공통)'), date, b1),
+      h('div', { class: 'card' }, h('h2', {}, '교회 입장코드'), code, b2),
+      h('div', { class: 'card' }, h('h2', {}, '성경 본문'), info, file, b3, h('div', { class: 'sub' }, '개역한글 TXT만 올려 주세요. 여러 파일을 함께 고를 수 있습니다.')),
+      h('div', { class: 'card' }, h('h2', {}, '성도 ' + a.members.length + '명'), a.members.map(function (m) {
+        var chk = h('input', { type: 'checkbox', checked: m.pastor, onchange: function () { call('apiSetPastor', [S.token, m.id, chk.checked]).then(function (r) { if (m.id === S.home.me.id) S.home.me.pastor = chk.checked; render(r); }); } });
+        return h('div', { class: 'row', style: 'border-top:1px solid var(--line);padding:8px 0' }, h('span', {}, h('b', {}, m.name), ' ', h('span', { class: 'sub' }, m.done + '일 읽음')),
+          h('span', {}, h('label', {}, chk, '목회자'), h('button', { class: 'tiny', onclick: function () { if (confirm(m.name + ' 님의 비밀번호를 새로 만들까요?')) call('apiResetPw', [S.token, m.id]).then(function (r) { alert(r.name + ' 임시 비밀번호: ' + r.pw); }); } }, '비밀번호 초기화')));
+      })));
+  }
+  call('apiAdmin', [S.token]).then(render);
+}
+
+S.token = store();
+S.token ? loadHome() : loginView();
+</script>
+</body>
+</html>
